@@ -9,6 +9,9 @@ use super::coupling::{
     FDR, Rates, Shape, adjust, chance_above, fit_coupling, fit_family, log_factorials, units,
 };
 use super::groups::{known_groups, needs_columns};
+use super::pyseer::{Fixed, Mixed, Structure};
+use super::scoary::{Pairs, pairwise};
+use super::treewas::treewas;
 use super::*;
 use crate::{
     data::{BitMatrix, Groups},
@@ -37,6 +40,20 @@ impl Analysis for TraitGenes {
                     "Rapid scoring of genes in microbial pan-genome-wide association studies with Scoary",
                     "Genome Biology 17:238",
                     "10.1186/s13059-016-1108-8",
+                ),
+                Credit::new(
+                    "Collins C, Didelot X",
+                    2018,
+                    "A phylogenetic method to perform genome-wide association studies in microbes that accounts for population structure and recombination",
+                    "PLoS Computational Biology 14:e1005958",
+                    "10.1371/journal.pcbi.1005958",
+                ),
+                Credit::new(
+                    "Lees JA, Galardini M, Bentley SD, Weiser JN, Corander J",
+                    2018,
+                    "pyseer: a comprehensive tool for microbial pangenome-wide association studies",
+                    "Bioinformatics 34:4310–4312",
+                    "10.1093/bioinformatics/bty539",
                 ),
                 Credit::new(
                     "Pagel M",
@@ -84,6 +101,19 @@ impl Analysis for TraitGenes {
                 (0.0, 50.0),
                 "Families present in fewer genomes than this, or absent from fewer, are not tested.",
             ),
+            Param::switch(
+                "treewas",
+                "treeWAS scores too",
+                true,
+                "Adds the three scores of treeWAS, each judged against families simulated on the backbone.",
+            ),
+            Param::switch(
+                "others",
+                "Scoary's and pyseer's tests too",
+                true,
+                "Adds Scoary's pairwise comparisons and pyseer's fixed-effects and mixed models, with the backbone as the population structure.",
+            ),
+            Param::seed(),
         ]
     }
 
@@ -130,8 +160,17 @@ impl Analysis for TraitGenes {
             found: Association,
             q: f64,
             q_exact: f64,
+            /// treeWAS: the share of simulated families scoring as high, for each score, and whether it is found.
+            treewas: Option<([f64; 3], bool)>,
+            /// Scoary's pairs, and pyseer's fixed-effects and mixed-model p.
+            others: Option<(Pairs, Option<f64>, Option<f64>)>,
         }
-        let (mut rows, mut all_units, mut inflated) = (vec![], vec![], vec![]);
+        // Population structure for pyseer's models: the same for every value of the trait.
+        let structure = match &tree {
+            Some((t, _)) if options.on("others") => Some(Structure::of(t, 10)),
+            _ => None,
+        };
+        let (mut rows, mut all_units, mut inflated, mut by_treewas) = (vec![], vec![], vec![], vec![]);
         for &value in &tested {
             let has: Vec<bool> = groups.of.iter().map(|g| *g == Some(value)).collect();
             let found = associations(tree.as_ref().map(|t| &t.1), &data.presence, &has, rare, job)?;
@@ -144,7 +183,34 @@ impl Analysis for TraitGenes {
             if found.inflation > 1.05 {
                 inflated.push(format!("{} ({:.2})", groups.names[value], found.inflation));
             }
+            let scored = match &tree {
+                Some((t, _)) if options.on("treewas") => {
+                    Some(treewas(t, &data.presence, &found.units, &has, options.whole("seed") as u64, job)?)
+                }
+                _ => None,
+            };
+            let others: Option<Vec<_>> = match (&tree, &structure) {
+                (Some((t, _)), Some(structure)) => {
+                    let (fixed, mixed) = (Fixed::new(&has, &structure.axes), Mixed::new(&has, structure));
+                    let each = |u: &Vec<usize>| {
+                        job.step(0, 1)?;
+                        let family = |g: usize| data.presence.get(u[0], g);
+                        Ok((pairwise(t, family, |g| has[g]), fixed.test(family), mixed.test(family)))
+                    };
+                    Some(found.units.par_iter().map(each).collect::<Result<_>>()?)
+                }
+                _ => None,
+            };
+            if let Some(s) = &scored {
+                by_treewas.push(format!(
+                    "{}: {}",
+                    groups.names[value],
+                    count(s.found.iter().filter(|f| **f).count())
+                ));
+            }
             rows.extend(found.rows.into_iter().enumerate().map(|(unit, found)| Row {
+                treewas: scored.as_ref().map(|s| (s.p[unit], s.found[unit])),
+                others: others.as_ref().map(|o| o[unit]),
                 value,
                 unit,
                 found,
@@ -205,6 +271,13 @@ impl Analysis for TraitGenes {
             notes.push(
                 "This is not Scoary's pairwise comparisons test, and its p-values are not Scoary's.".into(),
             );
+            if !by_treewas.is_empty() {
+                notes.push(format!(
+                    "Families found by treeWAS's scores, at its level of {} corrected for the families and the three scores: {}. The scores were written from the paper and have not yet been checked against the treeWAS program.",
+                    super::treewas::LEVEL,
+                    by_treewas.join("; ")
+                ));
+            }
         }
 
         // Strength against evidence, coloured by the value a family goes with.
@@ -303,6 +376,27 @@ impl Analysis for TraitGenes {
             ]
             .map(String::from),
         );
+        if rows.iter().any(|r| r.treewas.is_some()) {
+            header.extend(
+                ["treeWAS terminal p", "treeWAS simultaneous p", "treeWAS subsequent p", "Found by treeWAS"]
+                    .map(String::from),
+            );
+        }
+        if structure.is_some() {
+            header.extend(
+                [
+                    "Scoary pairs",
+                    "Scoary supporting pairs",
+                    "Scoary opposing pairs",
+                    "Scoary best p",
+                    "Scoary worst p",
+                    "pyseer fixed-effects p",
+                    "pyseer mixed-model p",
+                ]
+                .map(String::from),
+            );
+            notes.push("Scoary's pairwise comparisons and pyseer's two models are in the table too, rewritten here and checked against Scoary 1.6.16 and pyseer 1.4.2. pyseer's models take the population structure from the backbone: ten axes of the distances along the tree, and kinship as shared path from the root.".into());
+        }
         header.extend(data.family_info.columns.iter().map(|(name, _)| name.clone()));
         let table_rows = rows.iter().take(ROWS_SHOWN).map(|r| {
             let (a, f) = (&r.found, all_units[r.unit][0]);
@@ -332,6 +426,19 @@ impl Analysis for TraitGenes {
                     100.0 * (n + a.both - with_trait - a.family) as f64 / (n - with_trait) as f64
                 ),
             ]);
+            if let Some((p, found)) = r.treewas {
+                row.extend(p.map(|p| format!("{p:.3e}")));
+                row.push(if found { "Yes" } else { "No" }.into());
+            }
+            if let Some((pairs, fixed, mixed)) = r.others {
+                let p = |p: Option<f64>| p.map_or(String::new(), |p| format!("{p:.3e}"));
+                row.extend([
+                    pairs.most.to_string(),
+                    pairs.supporting.to_string(),
+                    pairs.opposing.to_string(),
+                ]);
+                row.extend([p(Some(pairs.best_p)), p(Some(pairs.worst_p)), p(fixed), p(mixed)]);
+            }
             row.extend(data.family_info.columns.iter().map(|(_, v)| v[f].clone()));
             row
         });

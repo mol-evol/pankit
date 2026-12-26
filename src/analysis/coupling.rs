@@ -861,3 +861,63 @@ pub fn adjust(p: &[f64], tests: usize, bonferroni: bool) -> Vec<f64> {
     }
     q
 }
+
+/// What the backbone says of one pair that another test has picked out.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Checked {
+    pub theta: f64,
+    /// One-sided, for the direction that was asked about.
+    pub p: f64,
+    /// Gains and losses of each family on the backbone, by parsimony.
+    pub changes: [usize; 2],
+}
+
+/// Fits the coupling to pairs chosen elsewhere, and judges each for attraction or for avoidance.
+/// `pool` is every family that was tested: pairs taken from it at random show any inflation.
+/// `presence` has its genomes in the order of the tree's tips.
+pub fn check_pairs(
+    tree: &Tree,
+    presence: &BitMatrix,
+    pairs: &[(usize, usize)],
+    attract: bool,
+    pool: &[usize],
+    seed: u64,
+    job: &Job,
+) -> Result<Vec<Checked>> {
+    let shape = Shape::of(tree)?;
+    let mut rng = Random::new(seed);
+    let random: Vec<(usize, usize)> = (0..if pool.len() >= 30 { 2000 } else { 0 })
+        .map(|_| (pool[rng.below(pool.len())], pool[rng.below(pool.len())]))
+        .filter(|(a, b)| presence.row(*a) != presence.row(*b))
+        .collect();
+    let mut families: Vec<usize> = pairs.iter().chain(&random).flat_map(|&(a, b)| [a, b]).collect();
+    families.sort_unstable();
+    families.dedup();
+    let fitted: HashMap<usize, (Rates, usize)> = families
+        .par_iter()
+        .map(|&f| {
+            let has = |g: usize| presence.get(f, g);
+            (f, (fit_family(&shape, has).0, super::treewas::states(tree, has).1))
+        })
+        .collect();
+    let done = AtomicU32::new(0);
+    let total = pairs.len() + random.len();
+    let fit = |&(a, b): &(usize, usize)| {
+        job.step(done.fetch_add(1, Relaxed) as usize, total)?;
+        let state = |g: usize| presence.get(a, g) as usize | (presence.get(b, g) as usize) << 1;
+        Ok(fit_coupling(&shape, state, fitted[&a].0, fitted[&b].0))
+    };
+    let mut bulk: Vec<f64> = random.par_iter().map(|p| fit(p).map(|f| f.1)).collect::<Result<_>>()?;
+    bulk.sort_by(f64::total_cmp);
+    const QUARTER_ABOVE: f64 = 1.323_303_696_931_95;
+    let inflation = if bulk.len() >= 200 { (bulk[bulk.len() * 3 / 4] / QUARTER_ABOVE).max(1.0) } else { 1.0 };
+    pairs
+        .par_iter()
+        .map(|pair| {
+            let (theta, ratio) = fit(pair)?;
+            let either = chance_above(ratio / inflation);
+            let p = if (theta > 0.0) == attract { either / 2.0 } else { 1.0 - either / 2.0 };
+            Ok(Checked { theta, p, changes: [fitted[&pair.0].1, fitted[&pair.1].1] })
+        })
+        .collect()
+}

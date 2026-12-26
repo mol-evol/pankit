@@ -131,11 +131,79 @@ What follows from these:
   passes no avoiding pair and 20 attracting pairs: all 15 pairs among the six families planted as
   cattle-associated, and 5 among the families of one genomic island.
 
+## Comparison with Goldfinder and EvolCCM
+
+Six simulated pangenomes of 200 genomes (`pair_method_comparison.csv`): 60 unrelated families, 20 pairs in
+which one family raises the other's gains and lowers its losses (attracting) and 20 in which it does the
+reverse (avoiding), by a factor of e^2 between the two states. Each method's p is taken one-sided, for
+attraction and for avoidance apart. "Matched" is the share of planted pairs found when the threshold is set
+to call 5% of unrelated pairs.
+
+| Families change about 30 times | Unrelated pairs called at p < 0.05, attracting / avoiding | Planted pairs found at p < 0.05 | Matched |
+|---|---|---|---|
+| Exact test, no tree | 26.1% / 27.0% | 88% / 90% | 62% / 58% |
+| Goldfinder, simultaneous score (its default) | 0.1% / 0.1% | 2% / 7% | 38% / 37% |
+| Goldfinder, terminal score | 2.1% / 1.7% | 52% / 47% | 63% / 63% |
+| EvolCCM | 3.1% / 4.4% | 82% / 82% | 87% / 83% |
+| Coupling on the backbone | 4.6% / 4.3% | 80% / 82% | 82% / 82% |
+
+| Families change about 8 times | Unrelated pairs called | Planted pairs found | Matched |
+|---|---|---|---|
+| Exact test, no tree | 31.8% / 31.2% | 88% / 80% | 28% / 22% |
+| Goldfinder, simultaneous score | 0.8% / 0.7% | 8% / 2% | 22% / 22% |
+| Goldfinder, terminal score | 3.0% / 3.1% | 25% / 20% | 27% / 28% |
+| EvolCCM | 4.0% / 4.4% | 50% / 43% | 52% / 50% |
+| Coupling on the backbone | 3.0% / 3.2% | 42% / 27% | 48% / 35% |
+
+- **Goldfinder's default score gives p-values that are far from evenly spread for unrelated pairs**: 0.1 to
+  0.8% below 0.05, 1 to 2% below 0.2, and 14 to 42% below 0.5. It is safe, and it finds few of the planted
+  pairs at its own p-values. Its terminal score is closer to even and finds more.
+- **EvolCCM is well calibrated and has the most power**, a little ahead of the coupling test where families
+  change often and clearly ahead where they change seldom. It is also a coupling model.
+- **The coupling test is much the fastest**: 1.7 seconds for all 9,730 pairs of a dataset, against 53 seconds
+  for 190 pairs with EvolCCM on the same two cores, and 45 seconds for Goldfinder.
+
+Limits of this comparison: three datasets for each scenario, 60 planted pairs of each kind in each; the
+planted dependence runs one way, which is neither test's model exactly; EvolCCM was run on the planted pairs
+and 150 unrelated pairs of each dataset only, for time; Goldfinder was run with 5,000 simulated genes in
+place of its default 50,000, because the default had not finished after ten minutes on one dataset.
+
+## Coinfinder's pairs, checked on the backbone
+
+With a backbone that has branch lengths, the Coinfinder analysis fits the coupling to its 20,000 strongest
+pairs and gives each a verdict in the Pairs table:
+
+- **Confirmed on the backbone**: the coupling is in the direction Coinfinder reports, at a false discovery
+  rate of 5% (or the level chosen) over the pairs checked.
+- **Follows the tree**: not confirmed, and one of the two families changed fewer than 5 times on the
+  backbone (by parsimony). The pattern is what shared ancestry alone gives: it says where lineages differ,
+  not that the genes interact.
+- **Not confirmed**: both families changed often enough to tell, and their changes are not coupled.
+
+The false discovery rate here is over the pairs checked, which Coinfinder has already picked out. It is
+more lenient than the rate in *Attraction and avoidance (on the backbone)*, which is over every pair.
+
+On the example, none of Coinfinder's avoiding pairs is confirmed. Run without correction for families found
+together, 43 of the 20,000 strongest pairs are confirmed, the pairs among the planted families among them.
+
+### On a real pangenome
+
+The example matrix of the PanForest repository (Beavan et al. 2024): 501 *Escherichia coli* genomes and
+34,613 families from Panaroo, of which 7,733 were tested. The matrix comes with no tree and no genome
+names, so the backbone was a stand-in: a neighbour-joining tree of Jaccard distances between the genomes'
+gene content, rooted at its midpoint. A tree from the gene content itself is not independent of the
+families tested, so these numbers are provisional until the run is repeated with the core-genome tree.
+
+| | Pairs by Coinfinder's test (Bonferroni) | Of the 20,000 strongest: confirmed | follow the tree | not confirmed |
+|---|---|---|---|---|
+| Found together | 932,706 | 16,046 | 2,914 | 1,040 |
+| Avoiding | 342,174 | 4,823 | 9,515 | 5,662 |
+
+The coupling analysis alone, at a false discovery rate of 5% over all 11.9 million pairs, finds 15,273
+attracting and 1,652 avoiding pairs.
+
 ## What has not been done
 
-- No comparison yet with Goldfinder (Gavriilidou et al. 2024), which simulates on the tree, or with EvolCCM
-  (Liu et al. 2023), which is also a coupling model. Both should be read in full and run on the same data
-  before any claim of novelty or of better performance.
 - Each family's rates are held at their values from the independent fit while θ is fitted. Re-fitting them
   with θ has not been tested; it would cost time and might gain a little power.
 - The backbone and its branch lengths are taken as given. Errors in the tree are not propagated.

@@ -13,8 +13,11 @@ pub mod frequency;
 pub mod gain_loss;
 pub mod groups;
 pub mod ordination;
+pub mod pyseer;
 pub mod random;
+pub mod scoary;
 pub mod trait_genes;
+pub mod treewas;
 
 use crate::{Result, data::Pangenome, plot::Plot};
 use std::{

@@ -513,3 +513,41 @@ fn a_backbone_with_a_three_way_fork_gives_a_reason_not_a_number() {
     let e = coincidence::lineage_dependence(&tree, &m, &[0], 10, 1, &Job::default()).unwrap_err();
     assert!(e.contains("fully resolved"), "{e}");
 }
+
+#[test]
+fn coinfinders_pairs_are_checked_on_the_backbone() {
+    let p = example();
+    let a = coincidence::Coincidence;
+    let run = |look: &str, correction: Option<&str>| {
+        let mut options = Options::defaults(&a.params(&p));
+        options.set("look", Value::Text(look.into()));
+        if let Some(c) = correction {
+            options.set("correction", Value::Text(c.into()));
+        }
+        a.run(&p, &options, &Job::default()).unwrap()
+    };
+    let count = |r: &analysis::Report, verdict: &str| {
+        let t = &r.tables[0];
+        let column = t.header.iter().position(|h| h == "On the backbone").expect("a verdict for each pair");
+        t.rows.iter().filter(|row| row[column] == verdict).count()
+    };
+    // Avoidance: thousands of pairs by Coinfinder's test, none of them planted, and none confirmed.
+    let avoid = run("Families that avoid each other", None);
+    assert_eq!(count(&avoid, "Confirmed on the backbone"), 0);
+    assert!(count(&avoid, "Follows the tree") > 1000);
+    assert!(avoid.notes.iter().any(|n| n.contains("follow the tree")));
+    // Together, uncorrected: the pairs among the six planted families are confirmed.
+    let params = a.params(&p);
+    let none = match &params.iter().find(|x| x.key == "correction").unwrap().kind {
+        analysis::Kind::Choice(c) => c.iter().find(|c| !c.contains("Bonferroni")).unwrap().clone(),
+        _ => unreachable!(),
+    };
+    let together = run("Families found together", Some(&none));
+    println!(
+        "together: {} confirmed, {} follow the tree, {} not confirmed",
+        count(&together, "Confirmed on the backbone"),
+        count(&together, "Follows the tree"),
+        count(&together, "Not confirmed")
+    );
+    assert!(count(&together, "Confirmed on the backbone") >= 15);
+}

@@ -182,8 +182,59 @@ impl Analysis for Coincidence {
                 count(PAIRS_SHOWN)
             ));
         }
-        let pair_rows = order.iter().take(PAIRS_SHOWN).map(|p| {
-            vec![
+        // What the backbone says of the strongest pairs: Coinfinder's tests count related genomes as
+        // separate observations, and the coupling of gains and losses along the tree does not.
+        let level = options.number("level");
+        let checked = match &on_tree {
+            Some((on, tree)) if tree.has_lengths() => {
+                let strongest: Vec<(usize, usize)> = order.iter().take(CHECKED).map(|p| (p.a, p.b)).collect();
+                let seed = options.whole("seed") as u64;
+                let found = super::coupling::check_pairs(
+                    tree,
+                    &on.presence,
+                    &strongest,
+                    look == Look::Together,
+                    &tested.families,
+                    seed,
+                    job,
+                )?;
+                let q = super::coupling::adjust(
+                    &found.iter().map(|c| c.p).collect::<Vec<_>>(),
+                    found.len(),
+                    false,
+                );
+                Some((found, q))
+            }
+            _ => None,
+        };
+        let verdict = |i: usize| {
+            checked.as_ref().filter(|c| i < c.0.len()).map(|(found, q)| {
+                if q[i] <= level {
+                    "Confirmed on the backbone"
+                } else if found[i].changes.iter().any(|c| *c < FEW_CHANGES) {
+                    "Follows the tree"
+                } else {
+                    "Not confirmed"
+                }
+            })
+        };
+        if let Some((found, _)) = &checked {
+            let how_many =
+                |which: &str| count((0..found.len()).filter(|&i| verdict(i) == Some(which)).count());
+            notes.insert(
+                1,
+                format!(
+                    "Checked on the backbone, the {} strongest pairs divide into {} confirmed, {} that follow the tree and {} not confirmed. Confirmed: the two families' gains and losses are coupled along the tree, at a false discovery rate of {:.0}%. Follows the tree: one of the two changed fewer than {FEW_CHANGES} times, so the pattern is what shared ancestry alone gives, and says where lineages differ, not that the genes interact. Not confirmed: both changed often enough to tell, and their changes are not coupled.",
+                    count(found.len()),
+                    how_many("Confirmed on the backbone"),
+                    how_many("Follows the tree"),
+                    how_many("Not confirmed"),
+                    100.0 * level
+                ),
+            );
+        }
+        let pair_rows = order.iter().take(PAIRS_SHOWN).enumerate().map(|(i, p)| {
+            let mut row = vec![
                 data.families[p.a].clone(),
                 data.families[p.b].clone(),
                 format!("{:.3e}", p.p),
@@ -194,8 +245,56 @@ impl Analysis for Coincidence {
                 d_text(p.a),
                 d_text(p.b),
                 (group_of[&p.a] + 1).to_string(),
-            ]
+            ];
+            if let Some((found, q)) = &checked {
+                row.extend(match found.get(i) {
+                    Some(c) => vec![
+                        verdict(i).unwrap_or_default().to_string(),
+                        format!("{:.2}", c.theta),
+                        format!("{:.3e}", c.p),
+                        format!("{:.3e}", q[i]),
+                        c.changes[0].to_string(),
+                        c.changes[1].to_string(),
+                    ],
+                    None => vec![
+                        "Not checked".to_string(),
+                        String::new(),
+                        String::new(),
+                        String::new(),
+                        String::new(),
+                        String::new(),
+                    ],
+                });
+            }
+            row
         });
+        let mut pair_header: Vec<String> = [
+            "Family",
+            "Family",
+            "p",
+            seen,
+            "Expected by chance",
+            "Genomes with the first",
+            "Genomes with the second",
+            "D of the first",
+            "D of the second",
+            "Linked group",
+        ]
+        .map(String::from)
+        .into();
+        if checked.is_some() {
+            pair_header.extend(
+                [
+                    "On the backbone",
+                    "Coupling",
+                    "p on the backbone",
+                    "q on the backbone",
+                    "Changes of the first",
+                    "Changes of the second",
+                ]
+                .map(String::from),
+            );
+        }
         let mut degree: HashMap<usize, usize> = HashMap::new();
         for p in &tested.pairs {
             *degree.entry(p.a).or_default() += 1;
@@ -299,22 +398,7 @@ impl Analysis for Coincidence {
                 ),
             ],
             tables: vec![
-                Sheet::new(
-                    "Pairs",
-                    &[
-                        "Family",
-                        "Family",
-                        "p",
-                        seen,
-                        "Expected by chance",
-                        "Genomes with the first",
-                        "Genomes with the second",
-                        "D of the first",
-                        "D of the second",
-                        "Linked group",
-                    ],
-                    pair_rows.collect(),
-                ),
+                Sheet { name: "Pairs".into(), header: pair_header, rows: pair_rows.collect() },
                 Sheet { name: "Families".into(), header: family_header, rows: family_rows.collect() },
                 Sheet::new("Linked groups", &["Group", "Families", "Which"], group_rows.collect()),
             ],
@@ -324,6 +408,11 @@ impl Analysis for Coincidence {
 }
 
 use std::collections::HashMap;
+
+/// The most pairs checked on the backbone: the strongest.
+const CHECKED: usize = 20_000;
+/// With fewer gains and losses than this, a family's pattern is what the tree alone gives.
+const FEW_CHANGES: usize = 5;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Look {
