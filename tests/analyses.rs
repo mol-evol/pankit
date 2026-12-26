@@ -343,7 +343,7 @@ fn what_is_missing_is_named() {
     for a in analysis::all() {
         let name = a.about().name;
         match (name.as_str(), a.needs(&bare)) {
-            ("Group differences" | "Random forest", Some(what)) => {
+            ("Group differences" | "Random forest" | "Genes associated with a trait", Some(what)) => {
                 assert!(what.contains("genome information"), "{what}")
             }
             ("Gains and losses" | "Attraction and avoidance (on the backbone)", Some(what)) => {

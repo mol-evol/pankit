@@ -34,7 +34,8 @@ pangenome:
 | Genomes | Random forest, tested on lineages it hasn't seen, with its predictions and leading families drawn | scikit-learn |
 | Trees | Gene content tree, bootstrapped and compared with the backbone | ape, phangorn |
 | Trees | Gains and losses on the backbone, by parsimony | phangorn |
-| Genes | Attraction and avoidance on the backbone: a coupling between two families' gains and losses, after Pagel's test of correlated evolution; not Coinfinder's method ([how the two differ](docs/coincidence-tests.md)) | phytools, simulation |
+| Genes | Genes associated with a trait (pan-GWAS): Fisher's exact test as in Scoary, and a test of family and trait together on the backbone in place of Scoary's pairwise comparisons ([what is and is not Scoary's](docs/trait-associations.md)) | R, simulation |
+| Genes | Attraction and avoidance on the backbone: a coupling between two families' gains and losses, after Pagel's test of correlated evolution; not Coinfinder's method ([how the two differ](docs/coincidence-tests.md)), with the passing pairs as a network of attracting groups and the avoidance between them, saved as GraphML for Cytoscape or Gephi | phytools, simulation |
 | Genes | Coincident families: Coinfinder's tests of association and avoidance, linked groups and lineage dependence (D) | Coinfinder, caper |
 | Genes | Coinfinder itself, if it is installed | the program itself |
 

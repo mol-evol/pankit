@@ -335,6 +335,8 @@ fn ordinations_and_coincident_families_run_from_their_menus() {
         ("Genomes", "Random forest", "Who carries them"),
         ("Genes", "Coincident families (Coinfinder)", "Families tested"),
         ("Genes", "Attraction and avoidance (on the backbone)", "Strongest avoiding pairs (none passes)"),
+        ("Genes", "Attraction and avoidance (on the backbone)", "Network"),
+        ("Genes", "Genes associated with a trait", "Associated families and the trait"),
     ] {
         menu(&mut w, in_menu);
         click(&mut w, &format!("{name}…"));

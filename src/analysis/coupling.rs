@@ -19,7 +19,7 @@ use super::random::Random;
 use super::*;
 use crate::{
     data::BitMatrix,
-    plot::{Across, Heat, Scatter, count},
+    plot::{Across, Heat, NetNode, Network, Scatter, count},
     tree::Tree,
 };
 use nalgebra::{Matrix4, Vector4};
@@ -28,7 +28,7 @@ use std::collections::HashMap;
 
 pub struct Coupling;
 
-const FDR: &str = "False discovery rate (Benjamini–Hochberg)";
+pub const FDR: &str = "False discovery rate (Benjamini–Hochberg)";
 /// Pairs are only fitted past this number if the exact test, which ignores the tree, gives them a p this small.
 const SCREEN: f64 = 0.01;
 /// How many pairs, taken at random, show how inflated the statistics are when not every pair is fitted.
@@ -36,6 +36,8 @@ const SAMPLE: usize = 20_000;
 const PAIRS_SHOWN: usize = 100_000;
 const POINTS_SHOWN: usize = 6000;
 const PAIRS_DRAWN: usize = 20;
+/// The most lines a network is drawn with: the strongest pairs.
+pub const EDGES_DRAWN: usize = 3000;
 
 impl Analysis for Coupling {
     fn about(&self) -> About {
@@ -241,6 +243,7 @@ impl Analysis for Coupling {
                     groups: drawn.iter().map(|&i| (label(i), 2)).collect(),
                     cells: data.presence.pick(&columns).transpose(),
                     pairs: true,
+                    marks: None,
                 }),
             ));
         }
@@ -283,8 +286,69 @@ impl Analysis for Coupling {
                         .collect(),
                     cells: data.presence.pick(&columns).transpose(),
                     pairs: false,
+                    marks: None,
                 }),
             ));
+        }
+
+        // The network: every pair that passes as a line, attraction pulling families into clusters.
+        let about = |f: usize| {
+            let said: Vec<&str> = data
+                .family_info
+                .columns
+                .iter()
+                .map(|(_, v)| v[f].as_str())
+                .filter(|v| !v.is_empty())
+                .collect();
+            format!(
+                "{}\nIn {} of {n} genomes; {} changes on the backbone",
+                said.join(", "),
+                counts[f],
+                history[f].changes()
+            )
+        };
+        let (mut node_of, mut nodes, mut edges) = (HashMap::new(), vec![], vec![]);
+        let mut between: HashMap<(String, String), usize> = HashMap::new();
+        for i in order.iter().copied().filter(|&i| passes(i)).take(EDGES_DRAWN) {
+            let p = &found.pairs[i];
+            let ends = [p.a, p.b].map(|u| {
+                *node_of.entry(u).or_insert_with(|| {
+                    let f = found.units[u][0];
+                    let others = if twins(u) > 0 {
+                        format!(" (+{} with the same pattern)", twins(u))
+                    } else {
+                        String::new()
+                    };
+                    nodes.push(NetNode {
+                        name: format!("{}{others}", name(u)),
+                        detail: about(f).trim().to_string(),
+                        cluster: group_of.get(&f).copied(),
+                    });
+                    nodes.len() - 1
+                })
+            });
+            edges.push((ends[0], ends[1], p.theta > 0.0));
+            if p.theta <= 0.0 {
+                let side = |u: usize| {
+                    group_of.get(&found.units[u][0]).map_or(name(u), |g| format!("Group {}", g + 1))
+                };
+                let (one, other) = (side(p.a), side(p.b));
+                *between.entry(if one <= other { (one, other) } else { (other, one) }).or_default() += 1;
+            }
+        }
+        let mut files = vec![];
+        if !nodes.is_empty() {
+            let clusters =
+                (0..groups.len()).map(|g| format!("Group {} ({})", g + 1, groups[g].len())).collect();
+            let network = Network::new(nodes, edges, clusters, options.whole("seed") as u64);
+            files.push((
+                "attraction_and_avoidance_network.graphml".to_string(),
+                network.graphml().into_bytes(),
+            ));
+            plots.insert(1, ("Network".into(), Box::new(network)));
+            if attracting + avoiding > EDGES_DRAWN {
+                notes.push(format!("The network shows the {} strongest pairs.", count(EDGES_DRAWN)));
+            }
         }
 
         let adjusted_name = if bonferroni { "p after Bonferroni" } else { "q (false discovery rate)" };
@@ -384,11 +448,23 @@ impl Analysis for Coupling {
                 group_rows.collect(),
             ));
         }
+        if !between.is_empty() {
+            let mut rows: Vec<_> = between.into_iter().collect();
+            rows.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+            let rows =
+                rows.into_iter().map(|((one, other), pairs)| vec![one, other, pairs.to_string()]).collect();
+            tables.push(Sheet::new(
+                "Avoidance between groups",
+                &["Group or family", "Group or family", "Avoiding pairs"],
+                rows,
+            ));
+        }
         Ok(Report {
             title: "Attraction and avoidance on the backbone".into(),
             notes,
             plots,
             tables,
+            files,
             ..Report::default()
         })
     }
@@ -603,15 +679,9 @@ pub struct Couplings {
     pub pairs: Vec<Coupled>,
 }
 
-/// Fits a coupling to pairs of families. `presence` has its genomes in the order of the tree's tips.
-pub fn couplings(
-    shape: &Shape,
-    presence: &BitMatrix,
-    rare: f64,
-    most: usize,
-    seed: u64,
-    job: &Job,
-) -> Result<Couplings> {
+/// Families present in, and absent from, at least a share of the genomes, those with one and the same
+/// pattern together as one unit.
+pub fn units(presence: &BitMatrix, rare: f64) -> Vec<Vec<usize>> {
     let n = presence.cols();
     let least = (rare * n as f64).max(1.0);
     let mut unit_of: HashMap<&[u64], usize> = HashMap::new();
@@ -627,6 +697,20 @@ pub fn couplings(
             units[u].push(f);
         }
     }
+    units
+}
+
+/// Fits a coupling to pairs of families. `presence` has its genomes in the order of the tree's tips.
+pub fn couplings(
+    shape: &Shape,
+    presence: &BitMatrix,
+    rare: f64,
+    most: usize,
+    seed: u64,
+    job: &Job,
+) -> Result<Couplings> {
+    let n = presence.cols();
+    let units = units(presence, rare);
     let k = units.len();
     let first: Vec<usize> = units.iter().map(|u| u[0]).collect();
     let first = &first;

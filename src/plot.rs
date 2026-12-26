@@ -27,9 +27,12 @@ pub const GROUPS: [Colour; 8] = [
     [0xec, 0x46, 0x47],
 ];
 pub const OTHER: Colour = [175, 175, 175];
-/// Four steps of one colour, for classes that have an order.
+/// Four colours for classes that have an order: they run from dark to light, and each is a different
+/// colour, so that neighbours can be told apart at a glance and by colour-blind readers.
 pub const STEPS: [Colour; 4] =
-    [[0x0e, 0x3d, 0x7e], [0x23, 0x70, 0xcd], [0x51, 0x9c, 0xed], [0x84, 0xb9, 0xf3]];
+    [[0x5b, 0x3f, 0xd0], [0x1f, 0x86, 0xd6], [0x00, 0xad, 0x8c], [0xe6, 0xa0, 0x00]];
+/// The dark end of a shaded cell.
+const DEEP: Colour = [0x0e, 0x3d, 0x7e];
 
 /// Groups past the eighth share a grey, because a ninth colour would look like one of the others.
 pub fn group_colour(group: Option<usize>) -> Colour {
@@ -535,7 +538,7 @@ pub struct Grid {
 impl Plot for Grid {
     fn draw(&self, width: f32, height: f32) -> Figure {
         let mut f = Figure::new(width, height);
-        let (pale, dark) = ([238.0, 244.0, 252.0], STEPS[0].map(f32::from));
+        let (pale, dark) = ([238.0, 244.0, 252.0], DEEP.map(f32::from));
         // Only as many rows as there is room to label.
         let rows = &self.rows[..self.rows.len().min(((height - 60.0) / 15.0).max(1.0) as usize)];
         let widest = rows.iter().map(|n| text_width(n, SMALL)).fold(0.0, f32::max).min(width * 0.4);
@@ -598,6 +601,8 @@ pub struct Heat {
     pub cells: BitMatrix,
     /// Every block is a pair of families: two colours take turns, and the names are left to hovering.
     pub pairs: bool,
+    /// A group for each genome, marked beside the picture in the colour of the block with that number.
+    pub marks: Option<Vec<Option<usize>>>,
 }
 
 impl Plot for Heat {
@@ -612,16 +617,24 @@ impl Plot for Heat {
         };
         let top = legend(&mut f, &group_entries(&names), false, INK) + 4.0;
         let (bottom, right) = (height - 22.0, width - 8.0);
-        let left = if self.tree.is_some() { 8.0 + (width * 0.22).min(240.0) + 8.0 } else { 8.0 };
+        let mut left = if self.tree.is_some() { 8.0 + (width * 0.22).min(240.0) + 8.0 } else { 8.0 };
         let (rows, columns) = (self.cells.rows().max(1), self.cells.cols().max(1));
         let row = (bottom - top) / rows as f32;
+        let tree_ends = left;
+        if let Some(marks) = &self.marks {
+            for (r, mark) in marks.iter().enumerate().filter_map(|(r, m)| m.map(|m| (r, m))) {
+                let y = top + r as f32 * row;
+                f.bar([left, y, left + 10.0, y + row.max(1.0)], group_colour(Some(mark)));
+            }
+            left += 14.0;
+        }
         if let Some(tree) = &self.tree {
             let place = layout(tree);
             branches(
                 &mut f,
                 tree,
                 &place,
-                |[d, r]| [8.0 + d * (left - 20.0), top + (r + 0.5) * row],
+                |[d, r]| [8.0 + d * (tree_ends - 20.0), top + (r + 0.5) * row],
                 1.0,
                 INK,
             );
@@ -818,6 +831,162 @@ impl Plot for Trees {
                 f.line(vec![[from, y], [to, z]], 1.2, colour(name));
             }
         }
+        f
+    }
+}
+
+// ---- networks
+
+/// One family, or several with one pattern, in a network.
+pub struct NetNode {
+    pub name: String,
+    /// What else to say when the pointer is on it.
+    pub detail: String,
+    pub cluster: Option<usize>,
+}
+
+/// Families joined by lines where they attract (`true`) or avoid each other.
+pub struct Network {
+    pub nodes: Vec<NetNode>,
+    pub edges: Vec<(usize, usize, bool)>,
+    pub clusters: Vec<String>,
+    /// Where each node goes, as shares of the width and height.
+    places: Vec<[f32; 2]>,
+}
+
+pub const ATTRACTS: Colour = [120, 150, 190];
+pub const AVOIDS: Colour = [225, 120, 50];
+
+impl Network {
+    /// Places families that attract each other close together (Fruchterman & Reingold 1991).
+    pub fn new(
+        nodes: Vec<NetNode>,
+        edges: Vec<(usize, usize, bool)>,
+        clusters: Vec<String>,
+        seed: u64,
+    ) -> Self {
+        let n = nodes.len();
+        let mut rng = crate::analysis::random::Random::new(seed);
+        let mut unit = || (rng.bits() >> 11) as f32 / (1u64 << 53) as f32;
+        let mut at: Vec<[f32; 2]> = (0..n).map(|_| [unit(), unit()]).collect();
+        let ideal = (1.0 / n.max(1) as f32).sqrt();
+        const ROUNDS: usize = 200;
+        for round in 0..ROUNDS {
+            let mut push = vec![[0.0f32; 2]; n];
+            for a in 0..n {
+                for b in a + 1..n {
+                    let (dx, dy) = (at[a][0] - at[b][0], at[a][1] - at[b][1]);
+                    let far = (dx * dx + dy * dy).max(1e-6);
+                    let by = ideal * ideal / far;
+                    push[a] = [push[a][0] + dx * by, push[a][1] + dy * by];
+                    push[b] = [push[b][0] - dx * by, push[b][1] - dy * by];
+                }
+                // A pull to the middle keeps separate clusters in the picture.
+                push[a] = [
+                    push[a][0] - (at[a][0] - 0.5) * 2.5 * ideal,
+                    push[a][1] - (at[a][1] - 0.5) * 2.5 * ideal,
+                ];
+            }
+            // Attraction pulls families together; with none to show, the lines there are do.
+            let all_pull = !edges.iter().any(|e| e.2);
+            for &(a, b, _) in edges.iter().filter(|e| (e.2 || all_pull) && e.0 != e.1) {
+                let (dx, dy) = (at[a][0] - at[b][0], at[a][1] - at[b][1]);
+                let by = (dx * dx + dy * dy).sqrt() / ideal;
+                push[a] = [push[a][0] - dx * by, push[a][1] - dy * by];
+                push[b] = [push[b][0] + dx * by, push[b][1] + dy * by];
+            }
+            let most = 0.1 * (1.0 - round as f32 / ROUNDS as f32);
+            for (place, push) in at.iter_mut().zip(&push) {
+                let long = (push[0] * push[0] + push[1] * push[1]).sqrt().max(1e-9);
+                let step = long.min(most) / long;
+                *place = [place[0] + push[0] * step, place[1] + push[1] * step];
+            }
+        }
+        // Fill the picture.
+        for axis in 0..2 {
+            let (low, high) = span(at.iter().map(|p| f64::from(p[axis])));
+            let wide = ((high - low) as f32).max(1e-6);
+            at.iter_mut().for_each(|p| p[axis] = if n > 1 { (p[axis] - low as f32) / wide } else { 0.5 });
+        }
+        Self { nodes, edges, clusters, places: at }
+    }
+
+    /// The network for Cytoscape, Gephi and others (GraphML).
+    pub fn graphml(&self) -> String {
+        let safe = |t: &str| {
+            t.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+        };
+        let mut out = String::from(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<graphml xmlns=\"http://graphml.graphdrawing.org/xmlns\">\n<key id=\"name\" for=\"node\" attr.name=\"name\" attr.type=\"string\"/>\n<key id=\"detail\" for=\"node\" attr.name=\"detail\" attr.type=\"string\"/>\n<key id=\"cluster\" for=\"node\" attr.name=\"cluster\" attr.type=\"string\"/>\n<key id=\"kind\" for=\"edge\" attr.name=\"kind\" attr.type=\"string\"/>\n<graph edgedefault=\"undirected\">\n",
+        );
+        for (i, node) in self.nodes.iter().enumerate() {
+            let cluster = node.cluster.map_or("", |c| self.clusters[c].as_str());
+            out += &format!(
+                "<node id=\"n{i}\"><data key=\"name\">{}</data><data key=\"detail\">{}</data><data key=\"cluster\">{}</data></node>\n",
+                safe(&node.name),
+                safe(&node.detail),
+                safe(cluster)
+            );
+        }
+        for (a, b, attract) in &self.edges {
+            let kind = if *attract { "attract" } else { "avoid" };
+            out +=
+                &format!("<edge source=\"n{a}\" target=\"n{b}\"><data key=\"kind\">{kind}</data></edge>\n");
+        }
+        out + "</graph>\n</graphml>\n"
+    }
+}
+
+impl Plot for Network {
+    fn draw(&self, width: f32, height: f32) -> Figure {
+        let mut f = Figure::new(width, height);
+        let top = legend(&mut f, &group_entries(&self.clusters), false, INK) + 10.0;
+        let (left, right, bottom) = (16.0, width - 16.0, height - 30.0);
+        let at = |n: usize| {
+            [left + self.places[n][0] * (right - left), top + self.places[n][1] * (bottom - top).max(1.0)]
+        };
+        // Avoidance under attraction, and both under the families.
+        for &(a, b, attract) in self.edges.iter().filter(|e| !e.2).chain(self.edges.iter().filter(|e| e.2)) {
+            if a != b {
+                f.line(
+                    vec![at(a), at(b)],
+                    if attract { 1.4 } else { 0.9 },
+                    if attract { ATTRACTS } else { AVOIDS },
+                );
+            }
+        }
+        let mut lines = vec![0usize; self.nodes.len()];
+        self.edges.iter().for_each(|&(a, b, _)| {
+            lines[a] += 1;
+            lines[b] += usize::from(a != b);
+        });
+        let radius =
+            |n: usize| if self.nodes.len() > 400 { 2.5 } else { 3.5 + (lines[n] as f32).sqrt().min(4.0) };
+        for (n, node) in self.nodes.iter().enumerate() {
+            let ([x, y], r) = (at(n), radius(n));
+            f.shapes.push(Shape::Dot {
+                at: [x, y],
+                radius: r,
+                colour: node.cluster.map_or(OTHER, |c| group_colour(Some(c))),
+            });
+            let reach = r.max(6.0);
+            let detail = if node.detail.is_empty() { String::new() } else { format!("\n{}", node.detail) };
+            f.hover.push(([x - reach, y - reach, x + reach, y + reach], format!("{}{detail}", node.name)));
+            // Names, where there are few enough to read and room beside the dot.
+            let short = node.name.split(" (+").next().unwrap_or(&node.name);
+            let long = text_width(short, SMALL);
+            if self.nodes.len() <= 40 && x + r + 4.0 + long <= width - 2.0 {
+                f.text([x + r + 4.0, (y + 4.0).min(height - 2.0)], short, SMALL, INK, Anchor::Start);
+            }
+        }
+        let attract = self.edges.iter().filter(|e| e.2).count();
+        let note = format!(
+            "{} families; {} blue lines join families that attract, {} orange lines families that avoid each other",
+            count(self.nodes.len()),
+            count(attract),
+            count(self.edges.len() - attract)
+        );
+        f.text([width / 2.0, height - 7.0], &fit(&note, width - 16.0, SMALL), SMALL, MUTED, Anchor::Middle);
         f
     }
 }

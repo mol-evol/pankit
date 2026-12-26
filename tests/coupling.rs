@@ -1,7 +1,7 @@
 //! Attraction and avoidance on the backbone: the likelihoods against phytools, the tails against R,
 //! and what the whole test calls on simulated families, where the truth is known.
 mod common;
-use common::{close, example, numbers, reference};
+use common::{close, evolve, example, length, numbers, random_tree, reference};
 use pankit::analysis::{
     Analysis, Job, Options, Value,
     coupling::{
@@ -109,68 +109,6 @@ fn the_false_discovery_rate_agrees_with_p_adjust() {
 }
 
 // ---- simulated families, where the truth is known
-
-/// A number from 0 up to, but not including, 1.
-fn unit(rng: &mut Random) -> f64 {
-    (rng.bits() >> 11) as f64 / (1u64 << 53) as f64
-}
-
-/// A random tree of `tips` genomes, all the same distance from the root.
-fn random_tree(tips: usize, rng: &mut Random) -> Tree {
-    let mut lineages: Vec<(String, f64)> = (0..tips).map(|i| (format!("g{i}"), 0.0)).collect();
-    let mut now = 0.0;
-    while lineages.len() > 1 {
-        let k = lineages.len() as f64;
-        now += -(1.0 - unit(rng)).ln() / (k * (k - 1.0) / 2.0);
-        let (a, at_a) = lineages.swap_remove(rng.below(lineages.len()));
-        let (b, at_b) = lineages.swap_remove(rng.below(lineages.len()));
-        lineages.push((format!("({a}:{},{b}:{})", now - at_a, now - at_b), now));
-    }
-    Tree::parse(&format!("{};", lineages[0].0)).unwrap()
-}
-
-/// Two families evolved down the tree with a coupling; with none, they are independent.
-fn evolve(tree: &Tree, a: Rates, b: Rates, coupling: f64, rng: &mut Random) -> Vec<usize> {
-    let sign = |present: bool| if present { 1.0 } else { -1.0 };
-    let leave = |s: usize| {
-        let (first, second) = (s & 1 == 1, s >> 1 == 1);
-        [
-            if first {
-                a.loss * (-coupling * sign(second)).exp()
-            } else {
-                a.gain * (coupling * sign(second)).exp()
-            },
-            if second {
-                b.loss * (-coupling * sign(first)).exp()
-            } else {
-                b.gain * (coupling * sign(first)).exp()
-            },
-        ]
-    };
-    let mut state = vec![0usize; tree.nodes.len()];
-    // Long enough before the root for the start not to matter.
-    let burn = 50.0 / (a.gain + a.loss).min(b.gain + b.loss);
-    for n in 0..tree.nodes.len() {
-        let (mut s, mut left) = match tree.nodes[n].parent {
-            Some(p) => (state[p], tree.nodes[n].length.unwrap()),
-            None => (0, burn),
-        };
-        loop {
-            let [first, second] = leave(s);
-            left -= -(1.0 - unit(rng)).ln() / (first + second);
-            if left < 0.0 {
-                break;
-            }
-            s ^= if unit(rng) * (first + second) < first { 1 } else { 2 };
-        }
-        state[n] = s;
-    }
-    tree.tips().map(|t| state[t]).collect()
-}
-
-fn length(tree: &Tree) -> f64 {
-    tree.nodes.iter().filter_map(|n| n.length).sum()
-}
 
 #[test]
 fn families_with_one_pattern_attract_and_mirror_images_avoid() {

@@ -14,6 +14,7 @@ pub mod gain_loss;
 pub mod groups;
 pub mod ordination;
 pub mod random;
+pub mod trait_genes;
 
 use crate::{Result, data::Pangenome, plot::Plot};
 use std::{
@@ -33,6 +34,7 @@ pub fn all() -> Vec<Box<dyn Analysis>> {
         Box::new(forest::RandomForest),
         Box::new(content_tree::ContentTree),
         Box::new(gain_loss::GainLoss),
+        Box::new(trait_genes::TraitGenes),
         Box::new(coupling::Coupling),
         Box::new(coincidence::Coincidence),
     ]

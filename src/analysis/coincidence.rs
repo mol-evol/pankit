@@ -220,6 +220,36 @@ impl Analysis for Coincidence {
             vec![(g + 1).to_string(), families.len().to_string(), names.join(", ")]
         });
 
+        // The network of the strongest pairs, coloured by linked group.
+        let mut strongest: Vec<&Pair> = tested.pairs.iter().collect();
+        strongest.sort_by(|a, b| a.p.total_cmp(&b.p));
+        strongest.truncate(super::coupling::EDGES_DRAWN);
+        let (mut node_of, mut nodes, mut edges) = (HashMap::new(), vec![], vec![]);
+        for p in strongest {
+            let ends = [p.a, p.b].map(|f| {
+                *node_of.entry(f).or_insert_with(|| {
+                    let said: Vec<&str> = data
+                        .family_info
+                        .columns
+                        .iter()
+                        .map(|(_, v)| v[f].as_str())
+                        .filter(|v| !v.is_empty())
+                        .collect();
+                    let detail =
+                        format!("{}\nIn {} of {} genomes", said.join(", "), counts[f], data.genomes.len());
+                    nodes.push(crate::plot::NetNode {
+                        name: data.families[f].clone(),
+                        detail: detail.trim().to_string(),
+                        cluster: Some(group_of[&f]),
+                    });
+                    nodes.len() - 1
+                })
+            });
+            edges.push((ends[0], ends[1], look == Look::Together));
+        }
+        let clusters = (0..groups.len()).map(|g| format!("Group {} ({})", g + 1, groups[g].len())).collect();
+        let network = crate::plot::Network::new(nodes, edges, clusters, options.whole("seed") as u64);
+
         // The picture: who has the families of each linked group, in backbone order when there is one.
         let shown = on_tree.as_ref().map_or(data, |(d, _)| d);
         // Within a group, the commonest families first, and families with the same pattern side by side.
@@ -239,6 +269,7 @@ impl Analysis for Coincidence {
             groups: groups.iter().enumerate().map(|(g, f)| (format!("Group {}", g + 1), f.len())).collect(),
             cells: shown.presence.pick(&columns).transpose(),
             pairs: false,
+            marks: None,
         };
         let largest = groups.iter().enumerate().take(20).map(|(g, families)| Ranked {
             name: format!("Group {}", g + 1),
@@ -258,7 +289,9 @@ impl Analysis for Coincidence {
         Ok(Report {
             title: format!("Coincident families: {kind}"),
             notes,
+            files: vec![("coincident_families_network.graphml".into(), network.graphml().into_bytes())],
             plots: vec![
+                ("Network".into(), Box::new(network)),
                 ("Who has the linked groups".into(), Box::new(heat)),
                 (
                     "Sizes of the linked groups".into(),

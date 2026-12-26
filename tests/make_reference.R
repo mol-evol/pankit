@@ -116,6 +116,8 @@ r$coupling <- list(
   thetas = c(-1.3, -0.4, 0, 0.7, 1.8),
   # phyper: 60 genomes, families in 20 and 30 of them, sharing 0..20
   at_least = phyper(0:20 - 1, 20, 40, 30, lower.tail = FALSE), at_most = phyper(0:20, 20, 40, 30),
+  # fisher.test: 60 genomes, a family in 20 and a trait in 30 of them, sharing 0..20
+  fisher = sapply(0:20, function(k) fisher.test(matrix(c(k, 20 - k, 30 - k, 10 + k), 2))$p.value),
   chi = pchisq(c(0, 0.5, 1.3233, 3.841459, 10, 30, 80, 400), 1, lower.tail = FALSE)
 )
 
