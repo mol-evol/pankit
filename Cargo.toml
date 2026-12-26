@@ -1,0 +1,30 @@
+[package]
+name = "pankit"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+description = "A workbench for analysing prokaryote pangenomes that have already been built"
+authors = ["James McInerney"]
+license = "MIT"
+
+[dependencies]
+eframe = { version = "0.38", default-features = false, features = ["accesskit", "default_fonts", "glow", "x11", "wayland"] }
+egui_extras = "0.38"
+rfd = "0.18"
+png = "0.18"
+nalgebra = { version = "0.34", default-features = false, features = ["std"] }
+rayon = "1"
+csv = "1"
+serde = { version = "1", features = ["derive"] }
+toml = "1"
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[dev-dependencies]
+serde_json = "1"
+roxmltree = "0.21"
+egui_kittest = { version = "0.38", features = ["eframe"] }

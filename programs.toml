@@ -1,0 +1,50 @@
+# Command-line programs that panKit can run from its menus.
+#
+# To add one, copy a block below into your own list (Programs menu, "Edit my programs")
+# and change it. No Rust needed.
+#
+# `run` is the program's name. panKit looks for it on the PATH and in conda, Homebrew
+# and ~/.local/bin, or it can be a full path.
+#
+# In `command`, panKit fills in:
+#   {matrix}     presence and absence as 0 and 1, families down, genomes across, like Roary's .Rtab
+#   {roary_csv}  the same, laid out like Roary's gene_presence_absence.csv
+#   {tree}       the backbone tree in Newick format
+#   {genomes}    the genome information, tab-separated
+#   {threads}    the number of processor cores
+#   {key}        whatever was chosen for the option with that key
+#
+# The program runs in an empty folder. Afterwards panKit shows the files listed under
+# `tables`, and offers to save everything else it left there.
+
+[[program]]
+name = "Coinfinder"
+menu = "Genes"
+summary = "Finds genes that turn up together, or avoid each other, more often than chance."
+run = "coinfinder"
+install = "conda install -c bioconda -c conda-forge coinfinder"
+command = ["-i", "{roary_csv}", "-I", "-p", "{tree}", "{look_for}", "{correction}", "-L", "{level}", "-x", "{threads}", "-o", "coinfinder"]
+tables = [
+    { file = "coinfinder_pairs.tsv", name = "Pairs" },
+    { file = "coinfinder_components.tsv", name = "Linked groups", header = ["Group", "Families"] },
+    { file = "coinfinder_nodes.tsv", name = "Lineage dependence" },
+]
+credit = { authors = "Whelan FJ, Rusilowicz M, McInerney JO", year = 2020, title = "Coinfinder: detecting significant associations and dissociations in pangenomes", source = "Microbial Genomics 6:e000338", doi = "10.1099/mgen.0.000338" }
+
+[[program.option]]
+key = "look_for"
+label = "Look for"
+choices = [["Genes found together", "-a"], ["Genes that avoid each other", "-d"]]
+
+[[program.option]]
+key = "correction"
+label = "Multiple tests"
+help = "With few genomes, no pair may survive the correction."
+choices = [["Bonferroni correction", "-m"], ["No correction", "-n"]]
+
+[[program.option]]
+key = "level"
+label = "Significance level"
+number = 0.05
+min = 0.0
+max = 1.0
