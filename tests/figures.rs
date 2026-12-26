@@ -17,6 +17,7 @@ fn every_figure_fits_at_every_size() {
             if group == "lineage" {
                 options.set("log", Value::Switch(true));
                 options.set("lineages", Value::Text("host".into()));
+                options.set("look", Value::Text("Families that avoid each other".into()));
             }
             let r = a.run(&p, &options, &Job::default()).unwrap();
             for (title, plot) in &r.plots {

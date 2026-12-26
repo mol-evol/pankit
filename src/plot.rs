@@ -2,7 +2,7 @@
 //!
 //! To add one: a struct holding the data, and a [`Plot`] that turns it into a [`Figure`].
 use crate::{
-    data::Groups,
+    data::{BitMatrix, Groups},
     figure::{Anchor, Colour, Figure, Point, Shape, text_width},
     tree::Tree,
 };
@@ -288,6 +288,38 @@ impl Plot for Histogram {
     }
 }
 
+// ---- scree plot
+
+/// How much each axis of an ordination holds, largest first.
+pub struct Scree {
+    pub y_label: String,
+    /// Percentages.
+    pub shares: Vec<f64>,
+}
+
+impl Plot for Scree {
+    fn draw(&self, width: f32, height: f32) -> Figure {
+        let mut f = Figure::new(width, height);
+        let n = self.shares.len();
+        let most = self.shares.iter().copied().fold(1e-9, f64::max);
+        let marks = (1..=n).map(|a| (a as f64, a.to_string())).collect();
+        let x = Axis { from: 0.4, to: n as f64 + 0.6, marks, label: "Axis".into() };
+        let area = axes(&mut f, 10.0, &x, &Axis::numbers(0.0, most * 1.04, &self.y_label, 5));
+        let mut running = 0.0;
+        for (i, share) in self.shares.iter().enumerate() {
+            running += share;
+            let [x0, y0] = area.at(i as f64 + 0.6, *share);
+            let [x1, _] = area.at(i as f64 + 1.4, 0.0);
+            f.bar([x0, y0, x1, area.bottom], GROUPS[0]);
+            f.hover.push((
+                [x0, area.top, x1, area.bottom],
+                format!("Axis {}: {share:.1}%\nAxes 1 to {}: {running:.1}%", i + 1, i + 1),
+            ));
+        }
+        f
+    }
+}
+
 // ---- curves
 
 pub struct Curve {
@@ -481,6 +513,177 @@ impl Plot for Ranking {
             &label,
             13.0,
             INK,
+            Anchor::Middle,
+        );
+        f
+    }
+}
+
+// ---- grid
+
+/// A table drawn as shaded cells: the darker the cell, the larger its share.
+pub struct Grid {
+    /// What the rows are, and what the columns are.
+    pub down: String,
+    pub across: String,
+    pub rows: Vec<String>,
+    pub columns: Vec<String>,
+    /// For each row, each cell's share from 0 to 1 and what to write in it.
+    pub cells: Vec<Vec<(f64, String)>>,
+}
+
+impl Plot for Grid {
+    fn draw(&self, width: f32, height: f32) -> Figure {
+        let mut f = Figure::new(width, height);
+        let (pale, dark) = ([238.0, 244.0, 252.0], STEPS[0].map(f32::from));
+        // Only as many rows as there is room to label.
+        let rows = &self.rows[..self.rows.len().min(((height - 60.0) / 15.0).max(1.0) as usize)];
+        let widest = rows.iter().map(|n| text_width(n, SMALL)).fold(0.0, f32::max).min(width * 0.4);
+        let (left, right, top, bottom) = (30.0 + widest + 8.0, width - 8.0, 44.0, height - 8.0);
+        let wide = (right - left) / self.columns.len().max(1) as f32;
+        let tall = ((bottom - top) / rows.len().max(1) as f32).min(64.0);
+        f.text(
+            [(left + right) / 2.0, 15.0],
+            &fit(&self.across, right - left, 13.0),
+            13.0,
+            INK,
+            Anchor::Middle,
+        );
+        let down = fit(&self.down, height - 8.0, 13.0);
+        let half = text_width(&down, 13.0) / 2.0 + 2.0;
+        let middle = (top + tall * rows.len() as f32 / 2.0).clamp(half, (height - half).max(half));
+        f.shapes.push(Shape::Text {
+            at: [14.0, middle],
+            text: down,
+            size: 13.0,
+            colour: INK,
+            anchor: Anchor::Middle,
+            bold: false,
+            upright: true,
+        });
+        for (c, name) in self.columns.iter().enumerate() {
+            let x = left + (c as f32 + 0.5) * wide;
+            f.text([x, 36.0], &fit(name, wide - 6.0, SMALL), SMALL, MUTED, Anchor::Middle);
+        }
+        for (r, name) in rows.iter().enumerate() {
+            let y = top + r as f32 * tall;
+            f.text([left - 8.0, y + tall / 2.0 + 4.0], &fit(name, widest, SMALL), SMALL, INK, Anchor::End);
+            for (c, (share, text)) in self.cells[r].iter().enumerate() {
+                let x = left + c as f32 * wide;
+                let share = share.clamp(0.0, 1.0) as f32;
+                let colour = [0, 1, 2].map(|i| (pale[i] + (dark[i] - pale[i]) * share) as u8);
+                f.bar([x + 1.0, y + 1.0, x + wide - 1.0, y + tall - 1.0], colour);
+                let ink = if share > 0.5 { [255; 3] } else { INK };
+                if tall >= 14.0 {
+                    let text = fit(text, wide - 6.0, SMALL);
+                    f.text([x + wide / 2.0, y + tall / 2.0 + 4.0], &text, SMALL, ink, Anchor::Middle);
+                }
+                f.hover.push(([x, y, x + wide, y + tall], format!("{name}\n{}: {text}", self.columns[c])));
+            }
+        }
+        f
+    }
+}
+
+// ---- heat map
+
+/// Who has which families, with the families in named blocks and the genomes in the order of a tree.
+pub struct Heat {
+    /// Drawn down the left side. Its tips are in the order of the rows.
+    pub tree: Option<Tree>,
+    pub genomes: Vec<String>,
+    /// Each block's name and how many columns it has, from the left.
+    pub groups: Vec<(String, usize)>,
+    /// One row per genome, one column per family.
+    pub cells: BitMatrix,
+    /// Every block is a pair of families: two colours take turns, and the names are left to hovering.
+    pub pairs: bool,
+}
+
+impl Plot for Heat {
+    fn draw(&self, width: f32, height: f32) -> Figure {
+        let mut f = Figure::new(width, height);
+        let names: Vec<String> =
+            self.groups.iter().map(|(name, n)| format!("{name} ({})", count(*n))).collect();
+        let names = if self.pairs {
+            vec!["The first family of each pair".to_string(), "The second".to_string()]
+        } else {
+            names
+        };
+        let top = legend(&mut f, &group_entries(&names), false, INK) + 4.0;
+        let (bottom, right) = (height - 22.0, width - 8.0);
+        let left = if self.tree.is_some() { 8.0 + (width * 0.22).min(240.0) + 8.0 } else { 8.0 };
+        let (rows, columns) = (self.cells.rows().max(1), self.cells.cols().max(1));
+        let row = (bottom - top) / rows as f32;
+        if let Some(tree) = &self.tree {
+            let place = layout(tree);
+            branches(
+                &mut f,
+                tree,
+                &place,
+                |[d, r]| [8.0 + d * (left - 20.0), top + (r + 0.5) * row],
+                1.0,
+                INK,
+            );
+        }
+        // Which block each column is in.
+        let block: Vec<usize> = self.groups.iter().enumerate().flat_map(|(g, (_, n))| vec![g; *n]).collect();
+        let high = rows.min((bottom - top) as usize).max(1);
+        let split = |i: usize, parts: usize, of: usize| {
+            (i * of / parts, ((i + 1) * of / parts).max(i * of / parts + 1))
+        };
+        // The columns from one to another as a picture between two places across the figure.
+        let mut picture = |from: usize, to: usize, x0: f32, x1: f32, ink: &dyn Fn(usize) -> [u8; 3]| {
+            let wide = (to - from).min((x1 - x0) as usize).max(1);
+            let mut colours = Vec::with_capacity(wide * high);
+            for y in 0..high {
+                let (r0, r1) = split(y, high, rows);
+                for x in 0..wide {
+                    let (c0, c1) = split(x, wide, to - from);
+                    let present: usize =
+                        (r0..r1).map(|r| self.cells.count_between(r, from + c0, from + c1)).sum();
+                    let share = present as f32 / ((r1 - r0) * (c1 - c0)) as f32;
+                    let ink = ink(from + c0);
+                    colours.push([0, 1, 2].map(|i| (238.0 + (ink[i] as f32 - 238.0) * share).round() as u8));
+                }
+            }
+            let pixels = std::sync::Arc::new(crate::figure::Pixels { width: wide, height: high, colours });
+            f.shapes.push(Shape::Image { at: [x0, top], size: [x1 - x0, bottom - top], pixels });
+        };
+        if self.pairs {
+            // Each pair apart from the next, its two families side by side in two colours.
+            let each = (right - left) / self.groups.len().max(1) as f32;
+            let gap = (each * 0.25).min(8.0);
+            for b in 0..self.groups.len() {
+                let x0 = left + b as f32 * each;
+                picture(2 * b, 2 * b + 2, x0, x0 + each - gap, &|c| group_colour(Some(c % 2)));
+            }
+            for (b, (name, _)) in self.groups.iter().enumerate() {
+                let x0 = left + b as f32 * each;
+                f.hover.push(([x0, top, x0 + each, bottom], name.clone()));
+            }
+        } else {
+            picture(0, columns, left, right, &|c| group_colour(Some(block[c])));
+        }
+        let reach = if self.pairs { left } else { width };
+        for (r, name) in self.genomes.iter().enumerate() {
+            let y = top + r as f32 * row;
+            f.hover.push(([0.0, y, reach, y + row], name.clone()));
+        }
+        let note = if self.pairs {
+            format!(
+                "{} genomes down; {} pairs across, strongest first, each pair two columns",
+                count(rows),
+                count(self.groups.len())
+            )
+        } else {
+            format!("{} genomes down, {} families across", count(rows), count(columns))
+        };
+        f.text(
+            [(left + right) / 2.0, height - 7.0],
+            &fit(&note, right - left, SMALL),
+            SMALL,
+            MUTED,
             Anchor::Middle,
         );
         f

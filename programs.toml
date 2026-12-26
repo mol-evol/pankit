@@ -18,9 +18,9 @@
 # `tables`, and offers to save everything else it left there.
 
 [[program]]
-name = "Coinfinder"
+name = "Coinfinder (the original program)"
 menu = "Genes"
-summary = "Finds genes that turn up together, or avoid each other, more often than chance."
+summary = "Runs Coinfinder itself, for comparison with the version of its analyses that panKit has built in."
 run = "coinfinder"
 install = "conda install -c bioconda -c conda-forge coinfinder"
 command = ["-i", "{roary_csv}", "-I", "-p", "{tree}", "{look_for}", "{correction}", "-L", "{level}", "-x", "{threads}", "-o", "coinfinder"]

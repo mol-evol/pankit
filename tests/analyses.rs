@@ -2,13 +2,14 @@
 mod common;
 use common::{close, example, numbers, reference};
 use pankit::analysis::{
-    self, Analysis, Job, Options, Value, accumulation,
+    self, Analysis, Job, Options, Value, accumulation, coincidence,
     content_tree::{average_linkage, neighbour_joining},
     distance::{Distances, INDICES, Index},
     forest, frequency, gain_loss, groups, ordination,
     random::Random,
 };
 use pankit::tree::{Tree, robinson_foulds};
+use std::collections::HashMap;
 
 fn jaccard() -> Distances {
     Distances::between(&example().presence, Index::named("Jaccard"))
@@ -56,6 +57,50 @@ fn ordination_agrees_with_cmdscale() {
             close(o.axes[axis][g].abs(), theirs, 1e-7);
         }
     }
+}
+
+// ---- PCA and correspondence analysis: prcomp and vegan
+
+fn agrees(o: &ordination::Ordinated, r: &serde_json::Value, eigenvalues: &str) {
+    let p = example();
+    for (ours, theirs) in o.eigenvalues.iter().zip(numbers(&r[eigenvalues])) {
+        close(*ours, theirs, 1e-8);
+    }
+    close(o.eigenvalues[0] / o.share[0], r["total"].as_f64().unwrap(), 1e-8);
+    for (g, row) in r["genomes"].as_array().unwrap().iter().enumerate() {
+        for (axis, theirs) in numbers(row).into_iter().enumerate() {
+            close(o.axes[axis][g].abs(), theirs, 1e-7);
+        }
+    }
+    let names = reference()["ord_families"].as_array().unwrap().clone();
+    for (name, row) in names.iter().zip(r["families"].as_array().unwrap()) {
+        let f = p.families.iter().position(|f| f == name.as_str().unwrap()).unwrap();
+        let ours = o.families.iter().find(|x| x.family == f).unwrap();
+        for (axis, theirs) in numbers(row).into_iter().enumerate() {
+            close(ours.at[axis].abs(), theirs, 1e-7);
+        }
+    }
+    // What each family adds to an axis sums to all of it.
+    for axis in 0..3 {
+        close(o.families.iter().map(|f| f.share[axis]).sum(), 1.0, 1e-9);
+    }
+}
+
+#[test]
+fn pca_agrees_with_prcomp() {
+    agrees(&ordination::pca(&example().presence, 3), &reference()["pca"], "variance");
+}
+
+#[test]
+fn correspondence_analysis_agrees_with_vegan() {
+    agrees(&ordination::ca(&example().presence, 3).unwrap(), &reference()["ca"], "inertia");
+}
+
+#[test]
+fn a_genome_with_no_families_stops_correspondence_analysis_with_a_reason() {
+    let mut m = pankit::data::BitMatrix::new(3, 3);
+    [(0, 0), (1, 0), (1, 1), (2, 1)].into_iter().for_each(|(f, g)| m.set(f, g));
+    assert!(ordination::ca(&m, 2).err().unwrap().contains("no gene families"));
 }
 
 // ---- group differences: adonis2 and betadisper
@@ -301,7 +346,9 @@ fn what_is_missing_is_named() {
             ("Group differences" | "Random forest", Some(what)) => {
                 assert!(what.contains("genome information"), "{what}")
             }
-            ("Gains and losses", Some(what)) => assert!(what.contains("backbone"), "{what}"),
+            ("Gains and losses" | "Attraction and avoidance (on the backbone)", Some(what)) => {
+                assert!(what.contains("backbone"), "{what}")
+            }
             (_, needs) => assert_eq!(needs, None, "{name}"),
         }
     }
@@ -320,4 +367,149 @@ fn group_analyses_leave_out_genomes_with_no_value() {
         let r = a.run(&p, &options, &Job::default()).unwrap();
         assert!(r.notes.iter().any(|n| n.contains("1 genome") && n.contains("left out")), "{:?}", r.notes);
     }
+}
+
+// ---- coincident families: Coinfinder 1.2.1 and caper
+//
+// tests/coinfinder holds what Coinfinder gave for the example, from a file of "family<TAB>genome" lines:
+//   coinfinder -i ex.tsv -p example/backbone.nwk -d -m -L 0.05   (pairs, linked groups and D)
+//   coinfinder -i ex.tsv -p example/backbone.nwk -a -n -L 0.05   (every 50th pair)
+
+fn their_pairs(file: &str) -> Vec<(String, String, f64)> {
+    let text = std::fs::read_to_string(format!("tests/coinfinder/{file}")).unwrap();
+    let line = |l: &str| {
+        let c: Vec<&str> = l.split('\t').collect();
+        (c[0].min(c[1]).to_string(), c[0].max(c[1]).to_string(), c[2].parse().unwrap())
+    };
+    text.lines().skip(1).map(line).collect()
+}
+
+fn our_pairs(
+    look: coincidence::Look,
+    bonferroni: bool,
+) -> (coincidence::Tested, HashMap<(String, String), f64>) {
+    let p = example();
+    let t = coincidence::pairs(&p.presence, look, 0.05, bonferroni, 0.05, &Job::default()).unwrap();
+    let name = |a: usize, b: usize| {
+        let (a, b) = (p.families[a].clone(), p.families[b].clone());
+        (a.clone().min(b.clone()), a.max(b))
+    };
+    let by_name = t.pairs.iter().map(|x| (name(x.a, x.b), x.p)).collect();
+    (t, by_name)
+}
+
+#[test]
+fn pairs_that_avoid_each_other_agree_with_coinfinder() {
+    let (t, ours) = our_pairs(coincidence::Look::Apart, true);
+    assert_eq!((t.families.len(), t.tests), (771, 296_835));
+    let theirs = their_pairs("avoid_pairs.tsv");
+    assert_eq!(ours.len(), theirs.len());
+    for (a, b, p) in theirs {
+        let mine = ours[&(a, b)];
+        close(mine / p, 1.0, 1e-5); // Coinfinder prints six figures
+    }
+}
+
+#[test]
+fn pairs_found_together_agree_with_coinfinder() {
+    let (t, ours) = our_pairs(coincidence::Look::Together, false);
+    assert_eq!(t.pairs.len(), 49_530);
+    for (a, b, p) in their_pairs("together_sample.tsv") {
+        close(ours[&(a, b)] / p, 1.0, 1e-5);
+    }
+    // With the correction, Coinfinder found none in these sixty genomes.
+    assert!(our_pairs(coincidence::Look::Together, true).0.pairs.is_empty());
+}
+
+#[test]
+fn linked_groups_agree_with_coinfinder() {
+    let p = example();
+    let (t, _) = our_pairs(coincidence::Look::Apart, true);
+    let mut ours: Vec<Vec<&str>> = coincidence::linked(&t.pairs)
+        .iter()
+        .map(|g| {
+            let mut names: Vec<&str> = g.iter().map(|&f| p.families[f].as_str()).collect();
+            names.sort_unstable();
+            names
+        })
+        .collect();
+    let text = std::fs::read_to_string("tests/coinfinder/avoid_groups.tsv").unwrap();
+    let mut theirs: Vec<Vec<&str>> = text
+        .lines()
+        .map(|l| {
+            let mut names: Vec<&str> = l.split('\t').nth(1).unwrap().split(',').collect();
+            names.sort_unstable();
+            names
+        })
+        .collect();
+    assert!(ours.windows(2).all(|w| w[0].len() >= w[1].len()), "largest first");
+    ours.sort();
+    theirs.sort();
+    assert_eq!(ours, theirs);
+}
+
+#[test]
+fn the_chance_of_at_least_so_many_is_right_at_the_edges() {
+    let f: Vec<f64> = std::iter::once(0.0)
+        .chain((1..=10).scan(0.0, |t, i| {
+            *t += (i as f64).ln();
+            Some(*t)
+        }))
+        .collect();
+    close(coincidence::at_least(0, 10, 0.3, &f), 1.0, 0.0);
+    close(coincidence::at_least(10, 10, 0.3, &f), 0.3f64.powi(10), 1e-18);
+    close(coincidence::at_least(1, 10, 0.3, &f), 1.0 - 0.7f64.powi(10), 1e-12);
+    close(coincidence::at_least(4, 10, 0.3, &f), 0.350_389_281_6, 1e-10); // 1 - pbinom(3, 10, 0.3)
+}
+
+#[test]
+fn lineage_dependence_agrees_with_caper() {
+    let (p, tree) = example().on_tree().unwrap();
+    let r = &reference()["lineage"];
+    let names: Vec<&String> = r.as_object().unwrap().keys().collect();
+    let families: Vec<usize> =
+        names.iter().map(|n| p.families.iter().position(|f| f == *n).unwrap()).collect();
+    let ours =
+        coincidence::lineage_dependence(&tree, &p.presence, &families, 5000, 1, &Job::default()).unwrap();
+    for (name, l) in names.iter().zip(&ours) {
+        let theirs = &r[name.as_str()];
+        let number = |key: &str| theirs[key].as_f64().unwrap();
+        close(l.observed, number("observed"), 1e-8);
+        // Both sides are averages of 5,000 simulations.
+        close(l.random / number("random"), 1.0, 0.02);
+        close(l.brownian / number("brownian"), 1.0, 0.04);
+        // D divides by the gap between the two, so it is only steady where that gap is wide.
+        if number("random") - number("brownian") > 5.0 {
+            close(l.d, number("d"), 0.03);
+        }
+    }
+}
+
+#[test]
+fn lineage_dependence_is_near_coinfinders_for_every_family_it_gave() {
+    let (p, tree) = example().on_tree().unwrap();
+    let text = std::fs::read_to_string("tests/coinfinder/avoid_d.tsv").unwrap();
+    let theirs: Vec<(usize, f64)> = text
+        .lines()
+        .skip(1)
+        .map(|l| l.split_once('\t').unwrap())
+        .map(|(name, d)| (p.families.iter().position(|f| f == name).unwrap(), d.parse().unwrap()))
+        .collect();
+    let families: Vec<usize> = theirs.iter().map(|t| t.0).collect();
+    let ours =
+        coincidence::lineage_dependence(&tree, &p.presence, &families, 1000, 1, &Job::default()).unwrap();
+    // Each of Coinfinder's values comes from its own 1,000 simulations, so they scatter around ours.
+    let gaps: Vec<f64> = ours.iter().zip(&theirs).map(|(o, t)| (o.d - t.1).abs()).collect();
+    let mean = gaps.iter().sum::<f64>() / gaps.len() as f64;
+    assert!(mean < 0.03, "mean gap {mean}");
+    assert!(gaps.iter().all(|g| *g < 0.15), "largest gap {:?}", gaps.iter().copied().fold(0.0, f64::max));
+}
+
+#[test]
+fn a_backbone_with_a_three_way_fork_gives_a_reason_not_a_number() {
+    let tree = Tree::parse("((a:1,b:1,c:1):1,d:1);").unwrap();
+    let mut m = pankit::data::BitMatrix::new(1, 4);
+    m.set(0, 0);
+    let e = coincidence::lineage_dependence(&tree, &m, &[0], 10, 1, &Job::default()).unwrap_err();
+    assert!(e.contains("fully resolved"), "{e}");
 }

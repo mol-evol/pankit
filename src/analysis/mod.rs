@@ -4,7 +4,9 @@
 //! Its menu entry, options form, progress bar, tables, figures and credit then appear by themselves.
 
 pub mod accumulation;
+pub mod coincidence;
 pub mod content_tree;
+pub mod coupling;
 pub mod distance;
 pub mod forest;
 pub mod frequency;
@@ -24,11 +26,15 @@ pub fn all() -> Vec<Box<dyn Analysis>> {
     vec![
         Box::new(frequency::GeneFrequencies),
         Box::new(accumulation::Accumulation),
-        Box::new(ordination::Ordination),
+        Box::new(ordination::Pcoa),
+        Box::new(ordination::Pca),
+        Box::new(ordination::Ca),
         Box::new(groups::GroupDifferences),
         Box::new(forest::RandomForest),
         Box::new(content_tree::ContentTree),
         Box::new(gain_loss::GainLoss),
+        Box::new(coupling::Coupling),
+        Box::new(coincidence::Coincidence),
     ]
 }
 

@@ -4,7 +4,7 @@ use super::random::Random;
 use super::*;
 use crate::{
     data::BitMatrix,
-    plot::{Ranked, Ranking},
+    plot::{Grid, Ranked, Ranking},
     tree::Tree,
 };
 use rayon::prelude::*;
@@ -135,20 +135,63 @@ impl Analysis for RandomForest {
             );
         }
         let guess = fair.as_ref().unwrap_or(&random);
+        let sizes = groups.sizes();
+        let called: Vec<Vec<usize>> = (0..k)
+            .map(|truth| {
+                (0..k)
+                    .map(|g| of.iter().zip(guess).filter(|&(&t, &x)| t == truth && x == g).count())
+                    .collect()
+            })
+            .collect();
         let confusion = (0..k).map(|truth| {
-            let cells = (0..k)
-                .map(|g| of.iter().zip(guess).filter(|&(&t, &x)| t == truth && x == g).count().to_string());
-            std::iter::once(groups.names[truth].clone()).chain(cells).collect()
+            std::iter::once(groups.names[truth].clone())
+                .chain(called[truth].iter().map(usize::to_string))
+                .collect()
         });
+        let predictions = Grid {
+            down: format!("True {column}"),
+            across: format!(
+                "What the forest called it ({})",
+                if fair.is_some() { "lineages it had never seen" } else { "genomes held out at random" }
+            ),
+            rows: groups.names.iter().zip(&sizes).map(|(g, n)| format!("{g} ({n})")).collect(),
+            columns: groups.names.clone(),
+            cells: (0..k)
+                .map(|t| {
+                    let cell = |&n: &usize| {
+                        let share = n as f64 / sizes[t] as f64;
+                        (share, format!("{n} ({:.0}%)", 100.0 * share))
+                    };
+                    called[t].iter().map(cell).collect()
+                })
+                .collect(),
+        };
+        // The group each is hardest to tell apart from, for the summary.
+        let worst = (0..k)
+            .filter(|&t| sizes[t] > 0)
+            .min_by(|&a, &b| {
+                let recall = |t: usize| called[t][t] as f64 / sizes[t] as f64;
+                recall(a).total_cmp(&recall(b))
+            })
+            .expect("there are groups");
+        if called[worst][worst] < sizes[worst] {
+            let other = (0..k).filter(|&g| g != worst).max_by_key(|&g| called[worst][g]).expect("two groups");
+            notes.insert(
+                1,
+                format!(
+                    "It does worst on {}: {} of {} right, most often mistaken for {}.",
+                    groups.names[worst], called[worst][worst], sizes[worst], groups.names[other]
+                ),
+            );
+        }
         let mut confusion_header = vec![format!("True {column}")];
         confusion_header.extend(groups.names.iter().map(|g| format!("Called {g}")));
 
         let ranked = forest.ranked();
-        let sizes = groups.sizes();
-        let share = |family: usize, g: usize| {
-            let have = data.presence.ones(family).filter(|&i| of[i] == g).count();
-            format!("{:.0}", 100.0 * have as f64 / sizes[g] as f64)
+        let has = |family: usize, g: usize| {
+            data.presence.ones(family).filter(|&i| of[i] == g).count() as f64 / sizes[g] as f64
         };
+        let share = |family: usize, g: usize| format!("{:.0}", 100.0 * has(family, g));
         let twins: HashMap<usize, usize> =
             features.families.iter().flat_map(|f| f.iter().map(move |&x| (x, f.len() - 1))).collect();
         let rows = ranked.iter().filter(|(_, i)| *i > 0.0).map(|&(f, importance)| {
@@ -162,21 +205,39 @@ impl Analysis for RandomForest {
         header.extend(groups.names.iter().map(|g| format!("% of {g}")));
         header.extend(data.family_info.columns.iter().map(|(name, _)| name.clone()));
         let product = data.family_info.column("Product");
-        let top = ranked.iter().take(20).map(|&(f, value)| Ranked {
+        let leading: Vec<(usize, f64)> = ranked.iter().take(20).filter(|(_, i)| *i > 0.0).copied().collect();
+        let top = leading.iter().map(|&(f, value)| Ranked {
             name: data.families[f].clone(),
             value,
             detail: product.map_or(String::new(), |p| p[f].clone()),
         });
+        let carried = Grid {
+            down: "Most important families, most important first".into(),
+            across: format!("Share of each {column}'s genomes that have the family"),
+            rows: leading.iter().map(|&(f, _)| data.families[f].clone()).collect(),
+            columns: groups.names.clone(),
+            cells: leading
+                .iter()
+                .map(|&(f, _)| (0..k).map(|g| (has(f, g), format!("{:.0}%", 100.0 * has(f, g)))).collect())
+                .collect(),
+        };
+        notes.push(
+            "A family is important when shuffling it among the genomes makes the forest's predictions worse. That shows the forest leans on it, not that it causes the difference: a family carried by one lineage can stand in for everything else that lineage has.".into(),
+        );
         Ok(Report {
             title: format!("Random forest for {column}"),
             notes,
-            plots: vec![(
-                "Most important families".into(),
-                Box::new(Ranking {
-                    label: "Importance (drop in accuracy when shuffled)".into(),
-                    rows: top.collect(),
-                }),
-            )],
+            plots: vec![
+                ("Predictions".into(), Box::new(predictions)),
+                (
+                    "Most important families".into(),
+                    Box::new(Ranking {
+                        label: "Importance (drop in accuracy when shuffled)".into(),
+                        rows: top.collect(),
+                    }),
+                ),
+                ("Who carries them".into(), Box::new(carried)),
+            ],
             tables: vec![
                 Sheet { name: "Importance".into(), header, rows: rows.collect() },
                 Sheet {

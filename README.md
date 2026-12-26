@@ -29,12 +29,14 @@ pangenome:
 |---|---|---|
 | Pangenome | Gene frequencies: core, soft core, shell and cloud | counts in the file |
 | Pangenome | Accumulation curves, Heaps' law, genomic fluidity | vegan, micropan |
-| Genomes | Ordination (PCoA) on four distances | vegan, ape |
+| Genomes | Ordination by PCoA on four distances, PCA or correspondence analysis, each with a scree plot | vegan, ape, prcomp |
 | Genomes | Group differences: PERMANOVA and PERMDISP | vegan |
-| Genomes | Random forest, tested on lineages it hasn't seen | scikit-learn |
+| Genomes | Random forest, tested on lineages it hasn't seen, with its predictions and leading families drawn | scikit-learn |
 | Trees | Gene content tree, bootstrapped and compared with the backbone | ape, phangorn |
 | Trees | Gains and losses on the backbone, by parsimony | phangorn |
-| Genes | Coinfinder, if it is installed | the program itself |
+| Genes | Attraction and avoidance on the backbone: a coupling between two families' gains and losses, after Pagel's test of correlated evolution; not Coinfinder's method ([how the two differ](docs/coincidence-tests.md)) | phytools, simulation |
+| Genes | Coincident families: Coinfinder's tests of association and avoidance, linked groups and lineage dependence (D) | Coinfinder, caper |
+| Genes | Coinfinder itself, if it is installed | the program itself |
 
 Each analysis shows whose method it is, and **Help > Credits and citations** lists them all.
 
@@ -87,7 +89,9 @@ an example. Each program you describe there gets a menu entry, an options form a
 
     cargo test
 
-`tests/make_reference.R` makes the answers that the statistics are compared with.
+`tests/make_reference.R` makes the answers that the statistics are compared with, and `tests/coinfinder`
+holds Coinfinder's own output for the example. `tests/coupling.rs` also tests attraction and avoidance on
+simulated families, where the truth is known.
 
 ## Licences
 

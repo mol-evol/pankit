@@ -29,7 +29,7 @@ fn run(p: &Program, data: &Pangenome) -> pankit::Result<pankit::analysis::Report
 #[test]
 fn the_built_in_list_is_sound() {
     let all = Program::list(programs::BUILT_IN).unwrap();
-    assert_eq!(all[0].about().name, "Coinfinder");
+    assert_eq!(all[0].about().name, "Coinfinder (the original program)");
     assert!(all[0].about().credits[0].citation().contains("Whelan"));
     let labels: Vec<String> = all[0].params(&example()).into_iter().map(|p| p.label).collect();
     assert_eq!(labels, ["Look for", "Multiple tests", "Significance level"]);

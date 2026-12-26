@@ -321,3 +321,25 @@ fn an_option_with_nothing_to_choose_from_is_left_out() {
     click(&mut w, "Run");
     wait_for(&mut w, "Ordination (PCoA) finished.");
 }
+
+#[test]
+fn ordinations_and_coincident_families_run_from_their_menus() {
+    let mut w = window();
+    for file in ["example", "example/backbone.nwk", "example/genomes.tsv"] {
+        w.state_mut().open(Path::new(file));
+    }
+    w.run_steps(3);
+    for (in_menu, name, tab) in [
+        ("Genomes", "Ordination (PCA)", "Scree plot"),
+        ("Genomes", "Ordination (correspondence analysis)", "Families behind axis 1"),
+        ("Genomes", "Random forest", "Who carries them"),
+        ("Genes", "Coincident families (Coinfinder)", "Families tested"),
+        ("Genes", "Attraction and avoidance (on the backbone)", "Strongest avoiding pairs (none passes)"),
+    ] {
+        menu(&mut w, in_menu);
+        click(&mut w, &format!("{name}…"));
+        click(&mut w, "Run");
+        wait_for(&mut w, &format!("{name} finished."));
+        click(&mut w, tab);
+    }
+}
